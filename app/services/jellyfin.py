@@ -44,8 +44,8 @@ def _parse_dt(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        # Jellyfin отдаёт даты с наносекундами — обрезаем
-        return datetime.fromisoformat(value.split(".")[0])
+        # Сравниваем с локальным datetime.now() в сводках.
+        return datetime.fromisoformat(value).astimezone().replace(tzinfo=None)
     except ValueError:
         return None
 

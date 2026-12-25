@@ -5,6 +5,9 @@
 
 import asyncio
 import logging
+import re
+import time
+from pathlib import Path
 from datetime import date, datetime, timedelta
 
 import httpx
@@ -19,6 +22,7 @@ from aiogram.types import (
 from app.config import settings
 from app.formatting import esc, human_bytes, human_duration, ru_date, ru_years_ago
 from app.services import docker_service
+from app.services import metrics, network, smart, vpn
 from app.services import photo_backup
 from app.services import system as system_service
 from app.services import zapret as zapret_service
@@ -38,6 +42,8 @@ async def _server_summary() -> str:
         f"🖥 <b>Сервер:</b> CPU {st.cpu_percent:.0f}% · RAM {st.ram_percent:.0f}% · "
         f"аптайм {human_duration(st.uptime_seconds)}"
     ]
+    if st.cpu_temp is not None:
+        lines[0] += f" · 🌡 {st.cpu_temp:.0f}°C"
     for d in st.disks:
         mark = " ⚠️" if d.is_alert else ""
         lines.append(
@@ -175,6 +181,10 @@ async def _jellyfin_week() -> str:
 
 async def _photo_backup_summary() -> str:
     status = await asyncio.to_thread(photo_backup.read_status)
+    if status and status.get("ok"):
+        warning = photo_backup.problem(status)
+        if warning:
+            return f"⚠️ {warning}"
     return photo_backup.summary_line(status)
 
 
@@ -305,3 +315,101 @@ async def send_memories_today(bot: Bot, chat_id: int, limit: int = 4) -> None:
                 sent += 1
             except ServiceError as e:
                 log.warning("Не удалось отправить воспоминание: %s", e.user_message)
+
+
+# ---------- Утренний отчёт ----------
+
+async def _immich_day() -> str:
+    count = await ImmichClient().count_created_since(datetime.now() - timedelta(days=1))
+    return f"📸 Immich · загружено фото и видео: {count}{'+' if count >= 1000 else ''}"
+
+
+async def _jellyfin_day() -> str:
+    items = await JellyfinClient().latest(limit=100)
+    cutoff = datetime.now() - timedelta(days=1)
+    fresh = [i for i in items if i.date_created and i.date_created >= cutoff]
+    movies = sum(i.item_type == "Movie" for i in fresh)
+    episodes = sum(i.item_type == "Episode" for i in fresh)
+    note = " (последние 100)" if len(fresh) == 100 else ""
+    return f"🎬 Jellyfin · новых фильмов: {movies}, серий: {episodes}{note}"
+
+
+async def _vpn_summary() -> str:
+    st = await vpn.get_status()
+    if not st.running:
+        return "⚠️ VPN не запущен"
+    return f"🔒 VPN · соединений: {st.connections}"
+
+
+async def _smart_summary() -> str:
+    disks = await smart.read_all()
+    issues = [esc(d.device) for d in disks if d.error or not d.passed or d.state_problems]
+    if issues:
+        return "⚠️ SMART · проверьте /smart: " + ", ".join(issues)
+    return f"💽 SMART · проверку прошли {len(disks)} из {len(disks)}"
+
+
+def _updates(root: Path = Path("/host/root")) -> str:
+    # Только кэш Ubuntu MOTD. apt из контейнера показывал бы пакеты самого бота.
+    path = root / "var/lib/update-notifier/updates-available"
+    parts = []
+    if (root / "run/reboot-required").exists():
+        parts.append("нужна перезагрузка")
+    try:
+        if time.time() - path.stat().st_mtime < 86400:
+            count = re.search(r"(?m)^\s*(\d+) updates? can be applied", path.read_text())
+            if count:
+                parts.append(f"обновлений по кэшу: {count[1]}")
+    except OSError:
+        pass
+    return "📦 Ubuntu · " + " · ".join(parts) if parts else ""
+
+
+def _network_day() -> str:
+    since = int(time.time()) - 86400
+    parts = []
+    if settings.network_interval_minutes > 0:
+        parts.append(network.describe(network.history(since)))
+    if settings.internet_check_interval_seconds > 0:
+        parts.append(f"Обрывов по TCP за сутки зарегистрировано: {metrics.count_outages(since)}")
+    return "\n".join(parts)
+
+
+async def build_morning_text() -> str:
+    tasks = [
+        ("Сервер", _server_summary()),
+        ("Docker", _docker_summary()),
+        ("Ubuntu", asyncio.to_thread(_updates)),
+        ("Бэкап фото", _photo_backup_summary()),
+        ("Сеть", asyncio.to_thread(_network_day)),
+    ]
+    if settings.smart_device_list:
+        tasks.append(("SMART", _smart_summary()))
+    if settings.immich_url and settings.immich_api_key:
+        tasks.append(("Immich", _immich_day()))
+    if settings.jellyfin_url and settings.jellyfin_api_key:
+        tasks.append(("Jellyfin", _jellyfin_day()))
+    if settings.vpn_enabled:
+        tasks.append(("VPN", _vpn_summary()))
+    if settings.watch_services:
+        tasks.append(("Сервисы", _watch_summary()))
+
+    async def section(label, coro):
+        try:
+            async with asyncio.timeout(40):
+                return await coro
+        except Exception as exc:
+            log.warning("Утренняя сводка, %s: %s", label, type(exc).__name__)
+            return f"⚠️ {label} · нет данных"
+
+    parts = await asyncio.gather(*(section(*task) for task in tasks))
+    lines = [f"🏠 <b>HomePilot · {datetime.now():%d.%m %H:%M} · за сутки</b>"]
+    for (label, _), part in zip(tasks, parts):
+        if not part:
+            continue
+        # Пропускаем целый раздел, не разрезая HTML-теги и сущности.
+        if len(part) > 1300 or sum(map(len, lines)) + len(part) > 3500:
+            lines.append(f"{label} · подробности в /net" if label == "Сеть" else f"{label} · раздел слишком длинный")
+        else:
+            lines.append(part)
+    return "\n\n".join(lines)

@@ -6,6 +6,7 @@
 
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from app.config import settings
@@ -30,6 +31,11 @@ def _connect() -> sqlite3.Connection:
         "CREATE TABLE IF NOT EXISTS heartbeat ("
         "id INTEGER PRIMARY KEY CHECK (id = 1), ts INTEGER, clean INTEGER)"
     )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS network ("
+        "ts INTEGER, name TEXT, value REAL, PRIMARY KEY (ts, name))"
+    )
+    conn.execute("CREATE TABLE IF NOT EXISTS outages (ts INTEGER PRIMARY KEY)")
     return conn
 
 
@@ -121,3 +127,14 @@ def last_ts() -> int | None:
         return row[0] if row and row[0] else None
     finally:
         conn.close()
+
+
+def record_outage(start_ts: int) -> None:
+    with closing(_connect()) as db, db:
+        db.execute("INSERT OR IGNORE INTO outages VALUES (?)", (start_ts,))
+        db.execute("DELETE FROM outages WHERE ts < ?", (start_ts - 14 * 86400,))
+
+
+def count_outages(since: int) -> int:
+    with closing(_connect()) as db:
+        return db.execute("SELECT COUNT(*) FROM outages WHERE ts >= ?", (since,)).fetchone()[0]

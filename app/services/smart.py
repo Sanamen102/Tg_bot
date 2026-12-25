@@ -106,8 +106,12 @@ async def read_smart(device: str) -> SmartInfo:
         ) from None
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), SMART_TIMEOUT)
-    except TimeoutError:
-        proc.kill()
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise ServiceError(
             f"smartctl не дождался ответа от {device} за {SMART_TIMEOUT} с — "
             "диск не отвечает."

@@ -10,7 +10,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, Message
 
 from app.config import settings
-from app.services import metrics
+from app.services import metrics, network
 
 router = Router(name="graph")
 
@@ -128,3 +128,82 @@ async def cmd_graph(message: Message, command: CommandObject) -> None:
     await message.answer_photo(
         BufferedInputFile(png, filename="server-graph.png"), caption=caption
     )
+
+
+def _network_chart(data: network.Series, hours: int, now: int) -> bytes:
+    import io
+    import matplotlib.dates as mdates
+    from matplotlib.figure import Figure
+
+    groups = {
+        "HTTPS · до ответа, мс": [],
+        "ICMP · задержка, мс": [],
+        "Потери ICMP, %": [],
+        "Загрузка, Мбит/с": [],
+    }
+    for name in sorted(data):
+        if name == network.LOSS:
+            groups["Потери ICMP, %"].append(name)
+        elif name in (network.PING, network.GATEWAY):
+            groups["ICMP · задержка, мс"].append(name)
+        elif name.startswith(network.SPEED):
+            groups["Загрузка, Мбит/с"].append(name)
+        else:
+            groups["HTTPS · до ответа, мс"].append(name)
+
+    panels = [(label, keys) for label, keys in groups.items() if keys]
+    fig = Figure(figsize=(11, 2.3 * len(panels) + 1), dpi=110, layout="constrained")
+    axes = fig.subplots(len(panels), sharex=True, squeeze=False)[:, 0]
+    fig.suptitle(f"Сеть за {hours} ч   ·   × нет ответа или данных", fontsize=15)
+    for ax, (label, names) in zip(axes, panels):
+        for name in names:
+            xs, ys, missed = [], [], []
+            interval = 3600 if name.startswith(network.SPEED) else settings.network_interval_minutes * 60
+            previous = None
+            for ts, value in data[name]:
+                x = datetime.fromtimestamp(ts)
+                if previous and ts - previous > 1.5 * interval:
+                    xs.append(x)
+                    ys.append(float("nan"))
+                previous = ts
+                xs.append(x)
+                ys.append(value if value is not None else float("nan"))
+                if value is None:
+                    missed.append(x)
+            line, = ax.plot(xs, ys, ".-", lw=1, ms=4, label=name)
+            ax.scatter(missed, [0] * len(missed), color=line.get_color(), marker="x", s=22)
+        ax.set_title(label, loc="left", fontsize=11)
+        top = 105 if network.LOSS in names else max(1, ax.get_ylim()[1])
+        ax.set_ylim(-.06 * top, top)
+        ax.grid(alpha=.2)
+        if len(names) > 1:
+            ax.legend(loc="lower right", bbox_to_anchor=(1, 1), ncol=2, fontsize=8,
+                      frameon=False, borderaxespad=0)
+    axes[-1].set_xlim(datetime.fromtimestamp(now - hours * 3600), datetime.fromtimestamp(now))
+    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M" if hours <= 24 else "%d.%m %H:%M"))
+    axes[-1].tick_params(axis="x", labelrotation=25)
+    output = io.BytesIO()
+    fig.savefig(output, format="png")
+    return output.getvalue()
+
+
+@router.message(Command("net"))
+async def cmd_network(message: Message, command: CommandObject) -> None:
+    if settings.network_interval_minutes <= 0:
+        await message.answer("Мониторинг сети выключен. Для включения задайте NETWORK_INTERVAL_MINUTES=5.")
+        return
+    try:
+        hours = int(command.args or "24")
+        if not 1 <= hours <= MAX_HOURS:
+            raise ValueError
+    except ValueError:
+        await message.answer(f"Использование: <code>/net [часов]</code>, от 1 до {MAX_HOURS}.")
+        return
+    now = int(time.time())
+    data = await asyncio.to_thread(network.history, now - hours * 3600)
+    summary = network.describe(data, hours)
+    if not data:
+        await message.answer(summary)
+        return
+    png = await asyncio.to_thread(_network_chart, data, hours, now)
+    await message.answer_photo(BufferedInputFile(png, filename="network.png"), caption=summary)

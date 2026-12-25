@@ -80,6 +80,17 @@ class Settings(BaseSettings):
     vpn_confirm_fails: int = 2
 
     # --- Расписание ---
+    morning_time: str = ""
+
+    # --- История сети и оповещения ---
+    network_interval_minutes: int = 0
+    network_gateway: str = ""
+    network_download_url: str = ""
+    network_alerts: bool = True
+    network_ping_alert_ms: int = 200
+    network_http_alert_ms: int = 3000
+
+    # --- Рассылка и проверки ---
     daily_memory_time: str = "09:00"   # "HH:MM", пустая строка отключает
     weekly_report_day: str = "sun"      # mon/tue/wed/thu/fri/sat/sun
     weekly_report_time: str = "18:00"  # "HH:MM", пустая строка отключает

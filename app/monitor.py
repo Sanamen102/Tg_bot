@@ -537,6 +537,10 @@ async def internet_check(bot: Bot) -> None:
             _net_outage_start = datetime.now()
         if _net_fail_count == _NET_CONFIRM_FAILS:
             log.warning("Интернет недоступен с %s", _net_outage_start)
+            try:
+                await asyncio.to_thread(metrics.record_outage, int(_net_outage_start.timestamp()))
+            except Exception:
+                log.exception("Не удалось записать обрыв интернета")
 
 
 # Бот отмечается живым раз в минуту, а от подачи питания до загрузки ядра

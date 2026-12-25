@@ -38,6 +38,8 @@ BOT_COMMANDS = [
     BotCommand(command="vpn_server", description="VPN: сменить адрес сервера"),
     BotCommand(command="cam", description="Камера: что сейчас за окном"),
     BotCommand(command="camstatus", description="Камера: как идёт таймлапс"),
+    BotCommand(command="morning", description="Сервер и сеть за сутки"),
+    BotCommand(command="net", description="График качества интернета"),
     BotCommand(command="today", description="Сводка на сегодня"),
     BotCommand(command="week", description="Сводка за неделю"),
     BotCommand(command="ping", description="Проверка связи"),

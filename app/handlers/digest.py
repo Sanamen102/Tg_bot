@@ -21,3 +21,9 @@ async def cmd_week(message: Message) -> None:
     waiting = await message.answer("⏳ Собираю сводку за неделю…")
     text = await actions.build_week_text()
     await waiting.edit_text(text)
+
+
+@router.message(Command("morning"))
+async def cmd_morning(message: Message) -> None:
+    waiting = await message.answer("⏳ Собираю отчёт за сутки…")
+    await waiting.edit_text(await actions.build_morning_text())

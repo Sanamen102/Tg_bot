@@ -11,7 +11,7 @@ import asyncio
 
 from app import actions, monitor
 from app.config import settings
-from app.services import metrics
+from app.services import metrics, network
 from app.services import system as system_service
 from app.services.errors import ServiceError
 
@@ -51,9 +51,19 @@ async def _with_retries(name: str, job) -> None:
 def _parse_hhmm(value: str) -> tuple[int, int] | None:
     try:
         hour, minute = value.strip().split(":")
-        return int(hour), int(minute)
+        h, m = int(hour), int(minute)
+        return (h, m) if 0 <= h < 24 and 0 <= m < 60 else None
     except (ValueError, AttributeError):
         return None
+
+
+async def _morning_report(bot: Bot) -> None:
+    if settings.notify_chat_id is None:
+        return
+    text = await actions.build_morning_text()
+    await _with_retries(
+        "Утренняя сводка", lambda: bot.send_message(settings.notify_chat_id, text)
+    )
 
 
 async def _daily_memory(bot: Bot) -> None:
@@ -141,6 +151,25 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         seconds=monitor.HEARTBEAT_SECONDS,
         name="heartbeat",
     )
+
+    morning = _parse_hhmm(settings.morning_time)
+    if morning:
+        scheduler.add_job(
+            _morning_report, CronTrigger(hour=morning[0], minute=morning[1]),
+            args=[bot], name="morning_report", misfire_grace_time=900,
+        )
+    elif settings.morning_time:
+        log.warning("Некорректное MORNING_TIME, нужно ЧЧ:ММ")
+
+    if settings.network_interval_minutes > 0:
+        scheduler.add_job(
+            network.collect, "interval", minutes=settings.network_interval_minutes,
+            args=[bot, network.Alerts()], name="network", max_instances=1, coalesce=True,
+        )
+        if settings.network_download_url:
+            scheduler.add_job(
+                network.measure_speed, CronTrigger(minute=17), name="network_speed",
+            )
 
     daily = _parse_hhmm(settings.daily_memory_time)
     if daily:
